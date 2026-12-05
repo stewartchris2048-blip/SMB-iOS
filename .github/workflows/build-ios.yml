@@ -13,16 +13,20 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Check build environment
-        run: |
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-path
-          clang --version
+      - name: Install dependencies
+        run: brew install meson ninja sdl3 pkg-config
 
-      - name: Install build tools
-        run: brew install meson ninja
+      - name: Configure game
+        run: meson setup build -Dopengl=false
 
-      - name: Verify source files
-        run: |
-          ls -la
-          ls -la src
+      - name: Compile game
+        run: meson compile -C build
+
+      - name: Verify executable
+        run: file build/src/platform/smbvanilla
+
+      - name: Upload compiled game
+        uses: actions/upload-artifact@v4
+        with:
+          name: SMB-Build
+          path: build/src/platform/smbvanilla
