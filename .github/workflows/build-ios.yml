@@ -1,1 +1,28 @@
+name: Build SMB iOS
 
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Check build environment
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          clang --version
+
+      - name: Install build tools
+        run: brew install meson ninja
+
+      - name: Verify source files
+        run: |
+          ls -la
+          ls -la src
