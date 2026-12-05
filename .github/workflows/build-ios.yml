@@ -13,20 +13,77 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install dependencies
-        run: brew install meson ninja sdl3 pkg-config
+      - name: Install build tools
+        run: brew install meson ninja cmake pkg-config
 
-      - name: Configure game
-        run: meson setup build -Dopengl=false
+      - name: Download SDL3
+        run: |
+          git clone --depth 1 --branch release-3.2.0 \
+            https://github.com/libsdl-org/SDL.git SDL
 
-      - name: Compile game
-        run: meson compile -C build
+      - name: Compile SDL3 for iOS
+        run: |
+          cmake -S SDL -B SDL-build -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSDL_SHARED=OFF \
+            -DSDL_STATIC=ON \
+            -DSDL_TEST_LIBRARY=OFF \
+            -DSDL_TESTS=OFF \
+            -DCMAKE_INSTALL_PREFIX="$PWD/SDL-ios"
 
-      - name: Verify executable
-        run: file build/src/platform/smbvanilla
+          cmake --build SDL-build
+          cmake --install SDL-build
 
-      - name: Upload compiled game
+      - name: Configure iOS cross compiler
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+
+          cat > ios.ini <<EOF
+          [binaries]
+          c = 'clang'
+          cpp = 'clang++'
+          ar = 'ar'
+          strip = 'strip'
+          pkg-config = 'pkg-config'
+
+          [host_machine]
+          system = 'darwin'
+          cpu_family = 'aarch64'
+          cpu = 'arm64'
+          endian = 'little'
+
+          [properties]
+          needs_exe_wrapper = true
+          pkg_config_libdir = '$PWD/SDL-ios/lib/pkgconfig'
+
+          [built-in options]
+          c_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=15.0']
+          cpp_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=15.0']
+          c_link_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=15.0']
+          cpp_link_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=15.0']
+          EOF
+
+      - name: Configure SMB for iOS
+        run: |
+          meson setup build-ios \
+            --cross-file ios.ini \
+            -Dopengl=false \
+            -Dprefer_static=true
+
+      - name: Compile SMB
+        run: meson compile -C build-ios
+
+      - name: Verify iOS executable
+        run: |
+          file build-ios/src/platform/smbvanilla
+          xcrun vtool -show-build build-ios/src/platform/smbvanilla
+
+      - name: Upload iOS executable
         uses: actions/upload-artifact@v4
         with:
-          name: SMB-Build
-          path: build/src/platform/smbvanilla
+          name: SMB-iOS-ARM64
+          path: build-ios/src/platform/smbvanilla
