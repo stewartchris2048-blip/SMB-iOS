@@ -9,7 +9,7 @@
 #ifdef USE_SDL2
 #  include <SDL.h>
 #else
-#  include <SDL3/SDL.h>
+#  include <SDL3/SDL_main.h>
 #endif
 #include "palette_builtin.h"
 
