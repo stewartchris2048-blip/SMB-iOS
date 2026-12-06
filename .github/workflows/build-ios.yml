@@ -1,3 +1,4 @@
+
 name: Build SMB iOS
 
 on:
@@ -23,7 +24,7 @@ jobs:
 
       - name: Compile SDL3 for iOS
         run: |
-          cmake -S SDL -B SDL-build -G Ninja \
+          cmake -S SDL -B SDL/build -G Ninja \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_SYSROOT=iphoneos \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
@@ -35,8 +36,8 @@ jobs:
             -DSDL_TESTS=OFF \
             -DCMAKE_INSTALL_PREFIX="$PWD/SDL-ios"
 
-          cmake --build SDL-build
-          cmake --install SDL-build
+          cmake --build SDL/build
+          cmake --install SDL/build
 
       - name: Configure iOS cross compiler
         run: |
@@ -111,9 +112,9 @@ jobs:
             <key>CFBundleDisplayName</key>
             <string>Super Mario Bros</string>
             <key>CFBundleVersion</key>
-            <string>1</string>
+            <string>2</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.1.0</string>
+            <string>0.2.0</string>
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>MinimumOSVersion</key>
