@@ -39,6 +39,42 @@ jobs:
           cmake --build SDL/build
           cmake --install SDL/build
 
+      - name: Verify SDL headers
+        run: |
+          HEADER=SDL-ios/include/SDL3/SDL_dialog.h
+
+          test -f "$HEADER"
+
+          grep -n "SDL_DialogFileFilter" "$HEADER"
+          grep -n "SDL_ShowFileDialogWithProperties" "$HEADER"
+          grep -n "SDL_FILEDIALOG_OPENFILE" "$HEADER"
+
+      - name: Patch SDL headers
+        run: |
+          python3 <<'PY'
+          from pathlib import Path
+
+          p = Path("src/platform/main_sdl.c")
+          text = p.read_text()
+
+          anchor = "#  include <SDL3/SDL.h>"
+
+          if anchor not in text:
+              raise RuntimeError("SDL include not found")
+
+          for header in ["SDL_main.h", "SDL_dialog.h"]:
+              include = f"#  include <SDL3/{header}>"
+              if f"<SDL3/{header}>" not in text:
+                  text = text.replace(
+                      anchor,
+                      anchor + "\n" + include,
+                      1
+                  )
+
+          p.write_text(text)
+          print("SDL headers patched successfully")
+          PY
+
       - name: Configure iOS cross compiler
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
@@ -76,12 +112,13 @@ jobs:
             -Dprefer_static=true
 
       - name: Compile SMB
-        run: meson compile -C build-ios
+        run: meson compile -C build-ios -v
 
       - name: Verify iOS executable
         run: |
           file build-ios/src/platform/smbvanilla
           xcrun vtool -show-build build-ios/src/platform/smbvanilla
+          otool -L build-ios/src/platform/smbvanilla
 
       - name: Upload iOS executable
         uses: actions/upload-artifact@v4
@@ -112,9 +149,9 @@ jobs:
             <key>CFBundleDisplayName</key>
             <string>Super Mario Bros</string>
             <key>CFBundleVersion</key>
-            <string>2</string>
+            <string>3</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.2.0</string>
+            <string>0.3.0</string>
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>MinimumOSVersion</key>
