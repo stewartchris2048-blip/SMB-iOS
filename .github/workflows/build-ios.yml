@@ -44,35 +44,39 @@ jobs:
           HEADER=SDL-ios/include/SDL3/SDL_dialog.h
 
           test -f "$HEADER"
-
           grep -n "SDL_DialogFileFilter" "$HEADER"
           grep -n "SDL_ShowFileDialogWithProperties" "$HEADER"
           grep -n "SDL_FILEDIALOG_OPENFILE" "$HEADER"
 
-      - name: Patch SDL headers
+      - name: Patch iOS entry point
         run: |
           python3 <<'PY'
           from pathlib import Path
+          import re
 
           p = Path("src/platform/main_sdl.c")
-          text = p.read_text()
+          source = p.read_text()
 
-          anchor = "#  include <SDL3/SDL.h>"
+          # Remove existing SDL main and dialog includes.
+          source = re.sub(
+              r'(?m)^[ \t]*#[ \t]*include[ \t]*[<"]SDL3/SDL_(main|dialog)\.h[>"][^\n]*\n?',
+              '',
+              source
+          )
 
-          if anchor not in text:
-              raise RuntimeError("SDL include not found")
+          # Explicitly include the required headers on iOS.
+          prefix = (
+              '#include <TargetConditionals.h>\n'
+              '#if TARGET_OS_IPHONE\n'
+              '#include <SDL3/SDL.h>\n'
+              '#include <SDL3/SDL_dialog.h>\n'
+              '#include <SDL3/SDL_main.h>\n'
+              '#endif\n\n'
+          )
 
-          for header in ["SDL_main.h", "SDL_dialog.h"]:
-              include = f"#  include <SDL3/{header}>"
-              if f"<SDL3/{header}>" not in text:
-                  text = text.replace(
-                      anchor,
-                      anchor + "\n" + include,
-                      1
-                  )
-
-          p.write_text(text)
-          print("SDL headers patched successfully")
+          p.write_text(prefix + source)
+          print("iOS headers inserted successfully")
+          print(p.read_text()[:1500])
           PY
 
       - name: Configure iOS cross compiler
@@ -98,8 +102,8 @@ jobs:
           pkg_config_libdir = '$PWD/SDL-ios/lib/pkgconfig'
 
           [built-in options]
-          c_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=15.0']
-          cpp_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=15.0']
+          c_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=15.0', '-I$PWD/SDL-ios/include']
+          cpp_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=15.0', '-I$PWD/SDL-ios/include']
           c_link_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=15.0']
           cpp_link_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=15.0']
           EOF
@@ -149,9 +153,9 @@ jobs:
             <key>CFBundleDisplayName</key>
             <string>Super Mario Bros</string>
             <key>CFBundleVersion</key>
-            <string>3</string>
+            <string>4</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.3.0</string>
+            <string>0.4.0</string>
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>MinimumOSVersion</key>
