@@ -1,4 +1,3 @@
-
 name: Build SMB iOS
 
 on:
@@ -7,7 +6,6 @@ on:
 jobs:
   build:
     runs-on: macos-latest
-
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -17,72 +15,208 @@ jobs:
       - name: Install build tools
         run: brew install meson ninja cmake pkg-config
 
-      - name: Download SDL3
+      - name: Build SDL3 for iOS
         run: |
-          git clone --depth 1 --branch release-3.4.0 \
-            https://github.com/libsdl-org/SDL.git SDL
-
-      - name: Compile SDL3 for iOS
-        run: |
+          git clone --depth 1 --branch release-3.4.0 https://github.com/libsdl-org/SDL.git SDL
           cmake -S SDL -B SDL/build -G Ninja \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_SYSROOT=iphoneos \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
             -DCMAKE_BUILD_TYPE=Release \
-            -DSDL_SHARED=OFF \
-            -DSDL_STATIC=ON \
-            -DSDL_TEST_LIBRARY=OFF \
-            -DSDL_TESTS=OFF \
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON \
+            -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF \
             -DCMAKE_INSTALL_PREFIX="$PWD/SDL-ios"
-
           cmake --build SDL/build
           cmake --install SDL/build
 
-      - name: Verify SDL headers
-        run: |
-          HEADER=SDL-ios/include/SDL3/SDL_dialog.h
-
-          test -f "$HEADER"
-          grep -n "SDL_DialogFileFilter" "$HEADER"
-          grep -n "SDL_ShowFileDialogWithProperties" "$HEADER"
-          grep -n "SDL_FILEDIALOG_OPENFILE" "$HEADER"
-
-      - name: Patch iOS entry point
+      - name: Patch iOS frontend
         run: |
           python3 <<'PY'
           from pathlib import Path
           import re
 
-          p = Path("src/platform/main_sdl.c")
-          source = p.read_text()
+          p = Path('src/platform/main_sdl.c')
+          s = p.read_text()
 
-          # Remove existing SDL main and dialog includes.
-          source = re.sub(
-              r'(?m)^[ \t]*#[ \t]*include[ \t]*[<"]SDL3/SDL_(main|dialog)\.h[>"][^\n]*\n?',
-              '',
-              source
-          )
+          def replace_once(old, new):
+              global s
+              if s.count(old) != 1:
+                  raise RuntimeError('Expected exactly one anchor: ' + old)
+              s = s.replace(old, new, 1)
 
-          # Explicitly include the required headers on iOS.
-          prefix = (
-              '#include <TargetConditionals.h>\n'
-              '#if TARGET_OS_IPHONE\n'
-              '#include <SDL3/SDL.h>\n'
-              '#include <SDL3/SDL_dialog.h>\n'
-              '#include <SDL3/SDL_main.h>\n'
-              '#endif\n\n'
-          )
+          def replace_region(start, end, new):
+              global s
+              a = s.index(start)
+              b = s.index(end, a + len(start))
+              s = s[:a] + new + '\n\n' + s[b:]
 
-          p.write_text(prefix + source)
-          print("iOS headers inserted successfully")
-          print(p.read_text()[:1500])
+          s = re.sub(r'(?m)^\s*#\s*include\s*[<"]SDL3/SDL_(main|dialog)\.h[>"][^\n]*\n', '', s)
+          s = '#include <SDL3/SDL.h>\n#include <SDL3/SDL_main.h>\n#include <dirent.h>\n#include <sys/stat.h>\n#include <strings.h>\n#include <stdarg.h>\n' + s
+
+          helper = r'''
+          static char ios_docs[4096], ios_roms[4096], ios_config[4096], ios_logs[4096];
+          static SDL_Renderer *ios_renderer;
+          static SDL_Texture *ios_texture;
+          static bool ios_storage_ready;
+
+          static void ios_log(const char *fmt, ...) {
+              char msg[2048], path[8192];
+              va_list args;
+              va_start(args, fmt);
+              vsnprintf(msg, sizeof(msg), fmt, args);
+              va_end(args);
+              SDL_Log("%s", msg);
+              if (!ios_logs[0]) return;
+              snprintf(path, sizeof(path), "%s/startup.log", ios_logs);
+              FILE *f = fopen(path, "a");
+              if (f) { fprintf(f, "%s\n", msg); fclose(f); }
+          }
+
+          static bool ios_storage(void) {
+              const char *docs = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS);
+              const char *base = SDL_GetBasePath();
+              if (!docs || !base) { SDL_Log("Storage path: %s", SDL_GetError()); return false; }
+              if (snprintf(ios_docs, sizeof(ios_docs), "%s", docs) >= (int)sizeof(ios_docs)) return false;
+              if (snprintf(ios_config, sizeof(ios_config), "%ssmbvanilla.ini", base) >= (int)sizeof(ios_config)) return false;
+              if (snprintf(ios_logs, sizeof(ios_logs), "%sLogs", docs) >= (int)sizeof(ios_logs)) return false;
+              if (!SDL_CreateDirectory(ios_logs)) return false;
+              ios_log("SMB-iOS 0.7.0: entered game main");
+              const char *folders[] = {"ROMs", "Saves", "Mods", "Textures", "Settings"};
+              for (size_t i = 0; i < sizeof(folders)/sizeof(folders[0]); ++i) {
+                  char path[8192];
+                  snprintf(path, sizeof(path), "%s%s", docs, folders[i]);
+                  if (!SDL_CreateDirectory(path)) { ios_log("Directory error: %s", SDL_GetError()); return false; }
+              }
+              if (snprintf(ios_roms, sizeof(ios_roms), "%sROMs", docs) >= (int)sizeof(ios_roms)) return false;
+              char path[8192];
+              snprintf(path, sizeof(path), "%sREADME.txt", docs);
+              FILE *f = fopen(path, "w");
+              if (f) {
+                  fputs("SMB-iOS 0.7.0\nCopy your own original SMB1 NES file into ROMs.\nKeep its original filename.\nOther folders are reserved for future features.\n", f);
+                  fclose(f);
+              }
+              ios_log("Documents folders ready");
+              return true;
+          }
+
+          static void ios_status(const char *line1, const char *line2) {
+              SDL_SetRenderDrawColor(ios_renderer, 15, 21, 35, 255);
+              SDL_RenderClear(ios_renderer);
+              SDL_SetRenderDrawColor(ios_renderer, 245, 245, 255, 255);
+              SDL_RenderDebugText(ios_renderer, 24, 38, "SMB-iOS 0.7.0");
+              SDL_SetRenderDrawColor(ios_renderer, 125, 210, 255, 255);
+              SDL_RenderDebugText(ios_renderer, 24, 76, line1);
+              SDL_SetRenderDrawColor(ios_renderer, 245, 245, 255, 255);
+              SDL_RenderDebugText(ios_renderer, 24, 108, line2);
+              SDL_RenderDebugText(ios_renderer, 24, 132, "Files > On My iPhone > SMB-iOS > ROMs");
+              SDL_RenderDebugText(ios_renderer, 24, 156, "Keep the original .nes filename.");
+              SDL_RenderPresent(ios_renderer);
+          }
+
+          static struct SMB_romdata *ios_scan_roms(bool *candidate) {
+              *candidate = false;
+              DIR *dir = opendir(ios_roms);
+              if (!dir) return NULL;
+              struct SMB_romdata *rom = NULL;
+              struct dirent *e;
+              while ((e = readdir(dir))) {
+                  const char *ext = strrchr(e->d_name, '.');
+                  if (!ext || strcasecmp(ext, ".nes")) continue;
+                  char path[8192];
+                  int n = snprintf(path, sizeof(path), "%s/%s", ios_roms, e->d_name);
+                  if (n < 0 || n >= (int)sizeof(path)) continue;
+                  struct stat st;
+                  if (stat(path, &st) || !S_ISREG(st.st_mode)) continue;
+                  *candidate = true;
+                  FILE *f = fopen(path, "rb");
+                  if (!f) continue;
+                  unsigned char h[16];
+                  size_t count = fread(h, 1, sizeof(h), f);
+                  fclose(f);
+                  if (count != sizeof(h) || memcmp(h, "NES\x1a", 4) ||
+                      h[4] != 2 || h[5] != 1 || (h[6] & 0xf4) ||
+                      (h[7] & 0xf0) || st.st_size < 40976) continue;
+                  rom = SMB_romdata_create_from_file(path);
+                  if (rom) { ios_log("ROM accepted: %s", e->d_name); break; }
+              }
+              closedir(dir);
+              return rom;
+          }
+
+          static struct SMB_romdata *ios_wait_for_rom(void) {
+              Uint64 next_scan = 0;
+              bool candidate = false;
+              ios_log("Waiting for ROM");
+              for (;;) {
+                  SDL_Event event;
+                  while (SDL_PollEvent(&event)) {
+                      if (event.type == SDL_EVENT_QUIT) return NULL;
+                  }
+                  Uint64 now = SDL_GetTicks();
+                  if (ios_storage_ready && now >= next_scan) {
+                      struct SMB_romdata *rom = ios_scan_roms(&candidate);
+                      if (rom) return rom;
+                      next_scan = now + 1500;
+                  }
+                  if (!ios_storage_ready) ios_status("Storage setup failed", "Check Files and signing settings.");
+                  else if (candidate) ios_status("No compatible ROM found", "Use the original SMB1 NTSC NES dump.");
+                  else ios_status("Waiting for your ROM", "Copy your own SMB1 ROM into this folder:");
+                  SDL_Delay(50);
+              }
+          }
+          '''
+
+          replace_once('int sdl_tick(void *userdata) {', helper + '\nint sdl_tick(void *userdata) {')
+
+          # Remove both desktop file-dialog implementations.
+          pattern = r'(?ms)^#ifdef USE_SDL2\n(?=// Returns a new string).*?^#endif[ \t]*\n'
+          s, count = re.subn(pattern, '', s, count=1)
+          if count != 1:
+              raise RuntimeError('Desktop ROM dialog block not found')
+
+          replace_once('int main(int argc, char *argv[]) {', 'int main(int argc, char *argv[]) {\n  ios_storage_ready = ios_storage();')
+          replace_once('if (!parse_options("smbvanilla.ini", argc, argv, cfg))', 'if (!parse_options(ios_config, 1, argv, cfg))')
+          replace_once('log_error("Could not parse options");\n    goto exit;', 'ios_log("Config unavailable; using fallback defaults");\n    cfg->world = 1;\n    cfg->level = 1;')
+          replace_once('  fe.video_scale = 3;', '  cfg->graphics.opengl = false;\n  cfg->graphics.software = true;\n  fe.video_scale = 3;')
+
+          replace_region('  /******** Find and open ROM ********/', '  /******** Load ROM, initialize SMB state ********/', r'''
+              ios_log("Window and raster ready");
+              ios_renderer = SDL_CreateRenderer(fe.window, NULL);
+              if (!ios_renderer) { ios_log("Renderer: %s", SDL_GetError()); goto exit; }
+              SDL_SetRenderLogicalPresentation(ios_renderer, 480, 270, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+              ios_status("Starting up", "Initializing game storage...");
+              ios_texture = SDL_CreateTexture(ios_renderer, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, 256, 240);
+              if (!ios_texture) { ios_log("Texture: %s", SDL_GetError()); goto exit; }
+              SDL_SetTextureScaleMode(ios_texture, SDL_SCALEMODE_NEAREST);
+              fe.romdata = ios_wait_for_rom();
+              if (!fe.romdata) goto exit;
+          ''')
+
+          a = s.index('    const SDL_Rect srcrect = ')
+          end = '    SDL_UpdateWindowSurface(fe->window);'
+          b = s.index(end, a) + len(end)
+          s = s[:a] + r'''
+              if (!SDL_UpdateTexture(ios_texture, NULL, surf->pixels, surf->pitch)) {
+                  ios_log("Texture update: %s", SDL_GetError());
+                  return 1;
+              }
+              SDL_SetRenderDrawColor(ios_renderer, 0, 0, 0, 255);
+              SDL_RenderClear(ios_renderer);
+              SDL_FRect dst = {112, 15, 256, 240};
+              SDL_RenderTexture(ios_renderer, ios_texture, NULL, &dst);
+              SDL_RenderPresent(ios_renderer);
+          ''' + s[b:]
+
+          replace_once('  log_info("Started!");', '  log_info("Started!");\n  ios_log("Game state initialized");')
+          replace_once('exit:\n', 'exit:\n  ios_log("Game main cleanup reached");\n  if (ios_texture) SDL_DestroyTexture(ios_texture);\n  if (ios_renderer) SDL_DestroyRenderer(ios_renderer);\n')
+          p.write_text(s)
+          print('iOS frontend patched successfully')
           PY
 
-      - name: Configure iOS cross compiler
+      - name: Configure ARM64 iOS build
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-
           cat > ios.ini <<EOF
           [binaries]
           c = 'clang'
@@ -90,103 +224,89 @@ jobs:
           ar = 'ar'
           strip = 'strip'
           pkg-config = 'pkg-config'
-
           [host_machine]
           system = 'darwin'
           cpu_family = 'aarch64'
           cpu = 'arm64'
           endian = 'little'
-
           [properties]
           needs_exe_wrapper = true
           pkg_config_libdir = '$PWD/SDL-ios/lib/pkgconfig'
-
           [built-in options]
           c_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=15.0', '-I$PWD/SDL-ios/include']
           cpp_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=15.0', '-I$PWD/SDL-ios/include']
           c_link_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=15.0']
           cpp_link_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=15.0']
           EOF
-
-      - name: Configure SMB for iOS
-        run: |
-          meson setup build-ios \
-            --cross-file ios.ini \
-            -Dopengl=false \
-            -Dprefer_static=true
+          meson setup build-ios --cross-file ios.ini -Dopengl=false -Dprefer_static=true
 
       - name: Compile SMB
         run: meson compile -C build-ios -v
 
-      - name: Verify iOS executable
+      - name: Verify native executable
         run: |
           file build-ios/src/platform/smbvanilla
           xcrun vtool -show-build build-ios/src/platform/smbvanilla
           otool -L build-ios/src/platform/smbvanilla
 
-      - name: Upload iOS executable
-        uses: actions/upload-artifact@v4
-        with:
-          name: SMB-iOS-ARM64
-          path: build-ios/src/platform/smbvanilla
-
-      - name: Create iOS app bundle
+      - name: Package IPA
         run: |
           mkdir -p Payload/SMB.app
-
-          cp build-ios/src/platform/smbvanilla \
-            Payload/SMB.app/SMB
-
+          cp build-ios/src/platform/smbvanilla Payload/SMB.app/SMB
           chmod +x Payload/SMB.app/SMB
-
-          cat > Payload/SMB.app/Info.plist <<'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleExecutable</key>
-            <string>SMB</string>
-            <key>CFBundleIdentifier</key>
-            <string>com.smb.nativeios</string>
-            <key>CFBundleName</key>
-            <string>Super Mario Bros</string>
-            <key>CFBundleDisplayName</key>
-            <string>Super Mario Bros</string>
-            <key>CFBundleVersion</key>
-            <string>4</string>
-            <key>CFBundleShortVersionString</key>
-            <string>0.4.0</string>
-            <key>CFBundlePackageType</key>
-            <string>APPL</string>
-            <key>MinimumOSVersion</key>
-            <string>15.0</string>
-            <key>LSRequiresIPhoneOS</key>
-            <true/>
-            <key>UIDeviceFamily</key>
-            <array>
-              <integer>1</integer>
-              <integer>2</integer>
-            </array>
-            <key>UISupportedInterfaceOrientations</key>
-            <array>
-              <string>UIInterfaceOrientationLandscapeLeft</string>
-              <string>UIInterfaceOrientationLandscapeRight</string>
-            </array>
-            <key>UIFileSharingEnabled</key>
-            <true/>
-            <key>LSSupportsOpeningDocumentsInPlace</key>
-            <true/>
-            <key>UILaunchScreen</key>
-            <dict/>
-          </dict>
-          </plist>
-          EOF
-
+          cp smbvanilla.ini Payload/SMB.app/smbvanilla.ini
+          python3 <<'PY'
+          import plistlib
+          from pathlib import Path
+          plist = {
+              'CFBundleExecutable': 'SMB',
+              'CFBundleIdentifier': 'com.smb.nativeios',
+              'CFBundleName': 'SMB-iOS',
+              'CFBundleDisplayName': 'SMB-iOS',
+              'CFBundleVersion': '7',
+              'CFBundleShortVersionString': '0.7.0',
+              'CFBundlePackageType': 'APPL',
+              'CFBundleInfoDictionaryVersion': '6.0',
+              'CFBundleSupportedPlatforms': ['iPhoneOS'],
+              'MinimumOSVersion': '15.0',
+              'LSRequiresIPhoneOS': True,
+              'UIDeviceFamily': [1, 2],
+              'UIRequiresFullScreen': True,
+              'UISupportedInterfaceOrientations': [
+                  'UIInterfaceOrientationLandscapeLeft',
+                  'UIInterfaceOrientationLandscapeRight'],
+              'UIFileSharingEnabled': True,
+              'LSSupportsOpeningDocumentsInPlace': True,
+              'UILaunchScreen': {},
+              'UIApplicationSceneManifest': {
+                  'UIApplicationSupportsMultipleScenes': False,
+                  'UISceneConfigurations': {
+                      'UIWindowSceneSessionRoleApplication': [{
+                          'UISceneConfigurationName': 'SDLSceneConfiguration',
+                          'UISceneClassName': 'UIWindowScene',
+                          'UISceneDelegateClassName': 'SDLUIKitSceneDelegate'
+                      }]
+                  }
+              }
+          }
+          Path('Payload/SMB.app/Info.plist').write_bytes(plistlib.dumps(plist))
+          PY
           plutil -lint Payload/SMB.app/Info.plist
           zip -r SMB-iOS.ipa Payload
+          unzip -t SMB-iOS.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: SMB-iOS-IPA
           path: SMB-iOS.ipa
+
+      - name: Upload patched source and build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SMB-iOS-Diagnostics
+          path: |
+            src/platform/main_sdl.c
+            build-ios/meson-logs/meson-log.txt
+          if-no-files-found: warn
