@@ -81,7 +81,7 @@ jobs:
               if (snprintf(ios_config, sizeof(ios_config), "%ssmbvanilla.ini", base) >= (int)sizeof(ios_config)) return false;
               if (snprintf(ios_logs, sizeof(ios_logs), "%sLogs", docs) >= (int)sizeof(ios_logs)) return false;
               if (!SDL_CreateDirectory(ios_logs)) return false;
-              ios_log("SMB-iOS 0.8.0: entered game main");
+              ios_log("SMB-iOS 0.8.1: entered game main");
               const char *folders[] = {"ROMs", "Saves", "Mods", "Textures", "Settings"};
               for (size_t i = 0; i < sizeof(folders)/sizeof(folders[0]); ++i) {
                   char path[8192];
@@ -93,18 +93,33 @@ jobs:
               snprintf(path, sizeof(path), "%sREADME.txt", docs);
               FILE *f = fopen(path, "w");
               if (f) {
-                  fputs("SMB-iOS 0.8.0\nCopy your own original SMB1 NES file into ROMs.\nKeep its original filename.\nOther folders are reserved for future features.\n", f);
+                  fputs("SMB-iOS 0.8.1\nCopy your own original SMB1 NES file into ROMs.\nKeep its original filename.\nOther folders are reserved for future features.\n", f);
                   fclose(f);
               }
               ios_log("Documents folders ready");
               return true;
           }
 
+          // Log actual backbuffer and presentation size once per change.
+          static void ios_log_display(void) {
+              static int old_w = -1, old_h = -1;
+              static float old_scale = -1.0f;
+              int w = 0, h = 0;
+              SDL_FRect rect;
+              if (!SDL_GetRenderOutputSize(ios_renderer, &w, &h) ||
+                  !SDL_GetRenderLogicalPresentationRect(ios_renderer, &rect)) return;
+              float scale = rect.w / 480.0f;
+              if (w == old_w && h == old_h && scale == old_scale) return;
+              old_w = w; old_h = h; old_scale = scale;
+              ios_log("Display: %dx%d drawable; scale %.2fx; NES frame %.0fx%.0f pixels",
+                      w, h, (double)scale, 256.0 * scale, 240.0 * scale);
+          }
+
           static void ios_status(const char *line1, const char *line2) {
               SDL_SetRenderDrawColor(ios_renderer, 15, 21, 35, 255);
               SDL_RenderClear(ios_renderer);
               SDL_SetRenderDrawColor(ios_renderer, 245, 245, 255, 255);
-              SDL_RenderDebugText(ios_renderer, 24, 38, "SMB-iOS 0.8.0");
+              SDL_RenderDebugText(ios_renderer, 24, 38, "SMB-iOS 0.8.1");
               SDL_SetRenderDrawColor(ios_renderer, 125, 210, 255, 255);
               SDL_RenderDebugText(ios_renderer, 24, 76, line1);
               SDL_SetRenderDrawColor(ios_renderer, 245, 245, 255, 255);
@@ -166,7 +181,7 @@ jobs:
               }
           }
 
-          // Touch controller: coordinates share the game's existing 480x270 layout.
+          // Touch controller: coordinates share the game's existing 480x256 layout.
           enum {
               IOS_U = 1u << 0, IOS_D = 1u << 1, IOS_L = 1u << 2, IOS_R = 1u << 3,
               IOS_SELECT = 1u << 4, IOS_START = 1u << 5,
@@ -295,7 +310,7 @@ jobs:
               SDL_RenderDebugText(ios_renderer, x-4, y-4, label);
           }
           static void ios_draw_controls(void) {
-              // All controls are outside the unchanged game rectangle {112,15,256,240}.
+              // All controls are outside the game rectangle {112,8,256,240}.
               ios_button_rect(16,48,80,28,IOS_SELECT,"SELECT");
               ios_button_rect(384,48,80,28,IOS_START,"START");
               ios_button_rect(42,116,28,30,IOS_U,"^");
@@ -324,16 +339,26 @@ jobs:
           replace_once('if (!parse_options("smbvanilla.ini", argc, argv, cfg))', 'if (!parse_options(ios_config, 1, argv, cfg))')
           replace_once('log_error("Could not parse options");\n    goto exit;', 'ios_log("Config unavailable; using fallback defaults");\n    cfg->world = 1;\n    cfg->level = 1;')
           replace_once('  fe.video_scale = 3;', '  cfg->graphics.opengl = false;\n  cfg->graphics.software = true;\n  fe.video_scale = 3;')
+          # Use the Retina drawable rather than a lower-resolution point-sized backbuffer.
+          replace_once('  SDL_WindowFlags window_flags = 0;',
+                       '  SDL_WindowFlags window_flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;')
 
           replace_region('  /******** Find and open ROM ********/', '  /******** Load ROM, initialize SMB state ********/', r'''
               ios_log("Window and raster ready");
               ios_renderer = SDL_CreateRenderer(fe.window, NULL);
               if (!ios_renderer) { ios_log("Renderer: %s", SDL_GetError()); goto exit; }
-              SDL_SetRenderLogicalPresentation(ios_renderer, 480, 270, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+              // The entire layout scales by an integer on the actual drawable.
+              // 480x256 allows 5x on a 2778x1284 display while leaving controls outside the game.
+              if (!SDL_SetRenderLogicalPresentation(ios_renderer, 480, 256, SDL_LOGICAL_PRESENTATION_INTEGER_SCALE)) {
+                  ios_log("Integer presentation: %s", SDL_GetError()); goto exit;
+              }
+              ios_log_display();
               ios_status("Starting up", "Initializing game storage...");
               ios_texture = SDL_CreateTexture(ios_renderer, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, 256, 240);
               if (!ios_texture) { ios_log("Texture: %s", SDL_GetError()); goto exit; }
-              SDL_SetTextureScaleMode(ios_texture, SDL_SCALEMODE_NEAREST);
+              if (!SDL_SetTextureScaleMode(ios_texture, SDL_SCALEMODE_NEAREST)) {
+                  ios_log("Nearest texture mode: %s", SDL_GetError()); goto exit;
+              }
               fe.romdata = ios_wait_for_rom();
               if (!fe.romdata) goto exit;
           ''')
@@ -348,7 +373,8 @@ jobs:
               }
               SDL_SetRenderDrawColor(ios_renderer, 0, 0, 0, 255);
               SDL_RenderClear(ios_renderer);
-              SDL_FRect dst = {112, 15, 256, 240};
+              ios_log_display();
+              SDL_FRect dst = {112, 8, 256, 240};
               SDL_RenderTexture(ios_renderer, ios_texture, NULL, &dst);
               SDL_RenderPresent(ios_renderer);
           ''' + s[b:]
@@ -421,8 +447,8 @@ jobs:
               'CFBundleIdentifier': 'com.smb.nativeios',
               'CFBundleName': 'SMB-iOS',
               'CFBundleDisplayName': 'SMB-iOS',
-              'CFBundleVersion': '8',
-              'CFBundleShortVersionString': '0.8.0',
+              'CFBundleVersion': '9',
+              'CFBundleShortVersionString': '0.8.1',
               'CFBundlePackageType': 'APPL',
               'CFBundleInfoDictionaryVersion': '6.0',
               'CFBundleSupportedPlatforms': ['iPhoneOS'],
